@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ELC Customer Service Console</title>
+<style>
+  :root {
+    --brand: #0057b8; --brand-dark: #00458f; --accent: #ffd200;
+    --bg: #f2f5f9; --card: #ffffff; --text: #1a2733; --muted: #6b7a89;
+    --green: #1d9e55; --red: #d64545; --amber: #d68f00;
+    --bubble-in: #ffffff; --bubble-out: #d9ecff; --bubble-bot: #eef1f4;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: var(--bg); color: var(--text); }
+  button { font: inherit; cursor: pointer; border: none; border-radius: 8px; padding: 8px 14px; background: var(--brand); color: #fff; }
+  button.secondary { background: #e4e9ef; color: var(--text); }
+  button.ghost { background: transparent; color: var(--brand); padding: 4px 8px; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, textarea, select { font: inherit; border: 1px solid #c7d0da; border-radius: 8px; padding: 8px 10px; width: 100%; background: #fff; color: var(--text); }
+  textarea { resize: vertical; }
+  h1, h2, h3 { margin: 0 0 8px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; text-transform: uppercase; }
+  .chip.bot { background: #eef1f4; color: var(--muted); }
+  .chip.queued { background: #fff3cd; color: var(--amber); }
+  .chip.assigned { background: #d9ecff; color: var(--brand); }
+  .chip.closed { background: #e2f4e8; color: var(--green); }
+
+  /* Login */
+  #login { max-width: 400px; margin: 10vh auto; background: var(--card); border-radius: 16px; padding: 32px; box-shadow: 0 8px 30px rgba(0,0,0,.08); }
+  #login .logo { font-size: 28px; font-weight: 800; color: var(--brand); margin-bottom: 4px; }
+  #login label { display: block; margin: 12px 0 4px; font-size: 13px; font-weight: 600; }
+  #login button { width: 100%; margin-top: 18px; padding: 12px; }
+  .error { color: var(--red); font-size: 13px; margin-top: 10px; min-height: 18px; }
+
+  /* App shell */
+  #app { display: none; height: 100vh; flex-direction: column; }
+  header { background: var(--brand); color: #fff; display: flex; align-items: center; gap: 16px; padding: 10px 18px; }
+  header .logo { font-weight: 800; font-size: 18px; }
+  header .logo span { color: var(--accent); }
+  nav { display: flex; gap: 4px; flex: 1; }
+  nav button { background: transparent; color: rgba(255,255,255,.75); padding: 8px 12px; border-radius: 8px; }
+  nav button.active { background: rgba(255,255,255,.16); color: #fff; }
+  #whoami { font-size: 13px; opacity: .9; }
+
+  main { flex: 1; overflow: hidden; }
+  .view { display: none; height: 100%; }
+  .view.active { display: flex; }
+
+  /* Inbox */
+  #queuePane { width: 320px; min-width: 260px; background: var(--card); border-right: 1px solid #e1e7ee; overflow-y: auto; }
+  .qitem { padding: 12px 14px; border-bottom: 1px solid #eef1f5; cursor: pointer; }
+  .qitem:hover { background: #f6f9fc; }
+  .qitem.sel { background: #eaf3ff; }
+  .qitem .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .qitem .name { font-weight: 600; font-size: 14px; }
+  .qitem .snippet { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  #convoPane { flex: 1; display: flex; flex-direction: column; background: #e8edf3; min-width: 0; }
+  #convoHeader { background: var(--card); border-bottom: 1px solid #e1e7ee; padding: 10px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  #messages { flex: 1; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 68%; padding: 9px 13px; border-radius: 14px; font-size: 14px; line-height: 1.45; white-space: pre-wrap; box-shadow: 0 1px 1px rgba(0,0,0,.05); }
+  .msg.inbound { align-self: flex-start; background: var(--bubble-in); border-bottom-left-radius: 4px; }
+  .msg.agent { align-self: flex-end; background: var(--bubble-out); border-bottom-right-radius: 4px; }
+  .msg.bot { align-self: flex-end; background: var(--bubble-bot); border-bottom-right-radius: 4px; }
+  .msg .meta { font-size: 10px; color: var(--muted); margin-top: 5px; }
+  .msg .lineage { font-size: 11px; color: var(--muted); border-top: 1px dashed #c7d0da; margin-top: 6px; padding-top: 5px; }
+
+  #recoCard { margin: 0 16px; background: #fffbe8; border: 1px solid #f0e0a0; border-radius: 12px; padding: 10px 14px; display: none; }
+  #recoCard .txt { font-size: 14px; white-space: pre-wrap; margin: 6px 0; }
+  #recoNotes { font-size: 12px; color: var(--amber); }
+
+  #composer { background: var(--card); border-top: 1px solid #e1e7ee; padding: 12px 16px; }
+  #polishPreview { display: none; background: #eaf7ee; border: 1px solid #bfe3cc; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  #polishPreview textarea { background: #fff; margin-top: 6px; }
+  #clarify { display: none; background: #fdecec; border: 1px solid #edb9b9; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 13px; }
+  .composerRow { display: flex; gap: 8px; align-items: flex-end; }
+  .composerRow textarea { flex: 1; min-height: 44px; max-height: 160px; }
+  #windowWarn { display: none; background: #fdecec; color: var(--red); font-size: 13px; padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; }
+
+  #sidePane { width: 300px; min-width: 240px; background: var(--card); border-left: 1px solid #e1e7ee; overflow-y: auto; padding: 14px; }
+  #sidePane section { margin-bottom: 20px; }
+  #sidePane h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .storeCard { border: 1px solid #e1e7ee; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; font-size: 13px; }
+  .cannedBtn { display: block; width: 100%; text-align: left; background: #f2f5f9; color: var(--text); margin-bottom: 6px; font-size: 13px; }
+
+  /* Admin views */
+  .adminWrap { flex-direction: column; padding: 22px; overflow-y: auto; width: 100%; }
+  .card { background: var(--card); border-radius: 14px; padding: 18px; margin-bottom: 18px; box-shadow: 0 1px 4px rgba(0,0,0,.05); max-width: 1100px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid #eef1f5; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .formRow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .formRow > * { flex: 1; min-width: 120px; }
+  .statGrid { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+  .stat { background: #f6f9fc; border-radius: 12px; padding: 14px 18px; min-width: 150px; }
+  .stat .v { font-size: 26px; font-weight: 800; color: var(--brand); }
+  .stat .l { font-size: 12px; color: var(--muted); }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 14px; display: none; z-index: 50; }
+</style>
+</head>
+<body>
+
+<div id="login">
+  <div class="logo">ELC <span style="color:var(--accent)">●</span> CS Console</div>
+  <div class="muted">Official WhatsApp customer service</div>
+  <label>Email</label><input id="loginEmail" type="email" autocomplete="username">
+  <label>Password</label><input id="loginPassword" type="password" autocomplete="current-password">
+  <button id="loginBtn">Sign in</button>
+  <div class="error" id="loginError"></div>
+</div>
+
+<div id="app">
+  <header>
+    <div class="logo">ELC <span>●</span> CS</div>
+    <nav id="tabs"></nav>
+    <div id="whoami"></div>
+    <button class="ghost" style="color:#fff" onclick="logout()">Sign out</button>
+  </header>
+  <main>
+    <!-- Inbox -->
+    <div class="view" id="view-inbox">
+      <div id="queuePane"></div>
+      <div id="convoPane">
+        <div id="convoHeader"><div class="muted">Select a conversation</div></div>
+        <div id="messages"></div>
+        <div id="recoCard">
+          <strong style="font-size:13px">✨ Suggested reply</strong>
+          <div class="txt" id="recoText"></div>
+          <div id="recoNotes"></div>
+          <div style="margin-top:6px; display:flex; gap:8px">
+            <button id="recoUse">Use suggestion</button>
+            <button class="secondary" id="recoDismiss">Dismiss</button>
+          </div>
+        </div>
+        <div id="composer">
+          <div id="windowWarn">⏱ The 24-hour service window has closed — free-form replies can’t be sent. A template message is required (supervisor).</div>
+          <div id="clarify"></div>
+          <div id="polishPreview">
+            <strong style="font-size:13px">✨ Polished — review &amp; send</strong>
+            <textarea id="polishedText" rows="3"></textarea>
+            <div style="margin-top:8px; display:flex; gap:8px">
+              <button id="sendPolished">Send</button>
+              <button class="secondary" id="cancelPolish">Back to my draft</button>
+            </div>
+          </div>
+          <div class="composerRow">
+            <textarea id="draft" placeholder="Type a reply… it will be polished before sending" rows="2"></textarea>
+            <button id="polishBtn">Polish ➜</button>
+          </div>
+        </div>
+      </div>
+      <div id="sidePane">
+        <section id="custInfo"><h3>Customer</h3><div class="muted">—</div></section>
+        <section id="summarySec"><h3>Handover summary</h3><div class="muted" id="summaryTxt">—</div></section>
+        <section>
+          <h3>Store directory</h3>
+          <input id="storeSearch" placeholder="Search store / mall / city…">
+          <div id="storeResults" style="margin-top:8px"></div>
+        </section>
+        <section><h3>Canned flows</h3><div id="cannedList"></div></section>
+      </div>
+    </div>
+
+    <!-- Supervisor views -->
+    <div class="view adminWrap" id="view-knowledge">
+      <div class="card">
+        <h2>Tone of voice guide</h2>
+        <div class="muted">Powers the bot, suggestions and polishing identically. Saving creates a new version.</div>
+        <textarea id="kbTone" rows="10" style="margin-top:10px"></textarea>
+        <div class="formRow"><button onclick="saveKb('tone')">Save tone guide</button><span class="muted" id="kbToneMeta"></span></div>
+      </div>
+      <div class="card">
+        <h2>Returns &amp; refunds policy</h2>
+        <div class="muted">The bot quotes this verbatim-accurately and never improvises beyond it.</div>
+        <textarea id="kbReturns_policy" rows="12" style="margin-top:10px"></textarea>
+        <div class="formRow"><button onclick="saveKb('returns_policy')">Save policy</button><span class="muted" id="kbReturns_policyMeta"></span></div>
+      </div>
+    </div>
+
+    <div class="view adminWrap" id="view-stores">
+      <div class="card">
+        <h2>Store directory</h2>
+        <table id="storesTable"></table>
+        <h3 style="margin-top:16px">Add store</h3>
+        <div class="formRow">
+          <input id="st_name" placeholder="Name*"><input id="st_mall" placeholder="Mall">
+          <input id="st_city" placeholder="City">
+          <select id="st_country"><option value="AE">AE</option><option value="QA">QA</option></select>
+        </div>
+        <div class="formRow">
+          <input id="st_phone" placeholder="Phone"><input id="st_hours" placeholder="Hours">
+          <input id="st_legacy" placeholder="Legacy WhatsApp (retired)">
+          <button onclick="addStore()">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="view adminWrap" id="view-faqs">
+      <div class="card">
+        <h2>FAQs</h2>
+        <table id="faqsTable"></table>
+        <h3 style="margin-top:16px">Add FAQ</h3>
+        <div class="formRow"><input id="fq_q" placeholder="Question*">
+          <select id="fq_lang" style="max-width:90px"><option value="en">EN</option><option value="ar">AR</option></select></div>
+        <div class="formRow"><textarea id="fq_a" placeholder="Answer*" rows="2"></textarea><button onclick="addFaq()" style="max-width:120px">Add</button></div>
+      </div>
+    </div>
+
+    <div class="view adminWrap" id="view-canned">
+      <div class="card">
+        <h2>Canned flows</h2>
+        <table id="cannedTable"></table>
+        <h3 style="margin-top:16px">Add flow</h3>
+        <div class="formRow"><input id="cf_name" placeholder="Name* (e.g. Hold for customer)"></div>
+        <div class="formRow"><textarea id="cf_content" placeholder="Template text*" rows="3"></textarea><button onclick="addCanned()" style="max-width:120px">Add</button></div>
+      </div>
+    </div>
+
+    <div class="view adminWrap" id="view-users">
+      <div class="card">
+        <h2>Team</h2>
+        <table id="usersTable"></table>
+        <h3 style="margin-top:16px">Add user</h3>
+        <div class="formRow">
+          <input id="u_email" placeholder="Email*"><input id="u_name" placeholder="Name*">
+          <select id="u_role"><option value="agent">Agent</option><option value="supervisor">Supervisor</option></select>
+          <input id="u_password" placeholder="Temp password*" type="text">
+          <button onclick="addUser()">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="view adminWrap" id="view-reports">
+      <div class="card">
+        <h2>Reports</h2>
+        <div class="formRow" style="max-width:600px">
+          <input id="rp_from" type="date"><input id="rp_to" type="date">
+          <button onclick="loadReports()">Run</button>
+        </div>
+        <div class="statGrid" id="statGrid"></div>
+        <div id="catBreakdown" style="margin-top:14px"></div>
+      </div>
+      <div class="card">
+        <h2>Legal export</h2>
+        <div class="muted">Full conversation records — every message with its recommendation, original draft, polished text and final sent text.</div>
+        <div class="formRow" style="max-width:760px">
+          <input id="ex_from" type="date"><input id="ex_to" type="date">
+          <input id="ex_phone" placeholder="Phone filter (optional, e.g. 9715…)">
+          <button onclick="doExport('json')">Export JSON</button>
+          <button class="secondary" onclick="doExport('csv')">Export CSV</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="toast"></div>
+
+<script>
+// ── API base: picked by hostname, same convention as Jack ────────────────────
+const API = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
+  ? 'http://localhost:8787'
+  : location.hostname.includes('--elcapp-cs')
+    ? 'https://elcapp-cs-staging.YOUR-SUBDOMAIN.workers.dev'
+    : 'https://elcapp-cs.YOUR-SUBDOMAIN.workers.dev';
+
+let token = sessionStorage.getItem('cs_token') || null;
+let me = JSON.parse(sessionStorage.getItem('cs_user') || 'null');
+let currentConvoId = null;
+let lastMessageCount = 0;
+let reco = null;           // { text, shown, usedVerbatim }
+let pendingDraft = null;   // draft awaiting polish confirmation
+let queueTimer = null, convoTimer = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2600); }
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': 'Bearer ' + token } : {}), ...(opts.headers || {}) },
+  });
+  if (res.status === 401 && token) { logout(); throw new Error('Session expired — please sign in again'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || `HTTP ${res.status}`); e.data = data; throw e; }
+  return data;
+}
+
+// ── Login ─────────────────────────────────────────────────────────────────────
+$('loginBtn').onclick = async () => {
+  $('loginError').textContent = '';
+  try {
+    const data = await api('/auth/login', { method: 'POST', body: JSON.stringify({ email: $('loginEmail').value.trim(), password: $('loginPassword').value }) });
+    token = data.token; me = data.user;
+    sessionStorage.setItem('cs_token', token);
+    sessionStorage.setItem('cs_user', JSON.stringify(me));
+    boot();
+  } catch (e) { $('loginError').textContent = e.message; }
+};
+$('loginPassword').addEventListener('keydown', e => { if (e.key === 'Enter') $('loginBtn').click(); });
+
+function logout() {
+  sessionStorage.clear(); token = null; me = null;
+  clearInterval(queueTimer); clearInterval(convoTimer);
+  $('app').style.display = 'none'; $('login').style.display = 'block';
+}
+
+// ── Shell / tabs ──────────────────────────────────────────────────────────────
+const TABS = [
+  { id: 'inbox', label: 'Inbox', role: 'agent' },
+  { id: 'knowledge', label: 'Knowledge', role: 'supervisor' },
+  { id: 'stores', label: 'Stores', role: 'supervisor' },
+  { id: 'faqs', label: 'FAQs', role: 'supervisor' },
+  { id: 'canned', label: 'Canned', role: 'supervisor' },
+  { id: 'users', label: 'Team', role: 'supervisor' },
+  { id: 'reports', label: 'Reports', role: 'supervisor' },
+];
+
+function boot() {
+  $('login').style.display = 'none';
+  $('app').style.display = 'flex';
+  $('whoami').textContent = `${me.name} · ${me.role}`;
+  const nav = $('tabs'); nav.innerHTML = '';
+  for (const t of TABS) {
+    if (t.role === 'supervisor' && me.role !== 'supervisor') continue;
+    const b = document.createElement('button');
+    b.textContent = t.label; b.dataset.tab = t.id;
+    b.onclick = () => showTab(t.id);
+    nav.appendChild(b);
+  }
+  showTab('inbox');
+  loadCanned(); loadStoresPanel('');
+  clearInterval(queueTimer);
+  queueTimer = setInterval(loadQueue, 5000);
+  loadQueue();
+}
+
+function showTab(id) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  $('view-' + id).classList.add('active');
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
+  if (id === 'knowledge') loadKb();
+  if (id === 'stores') loadStoresAdmin();
+  if (id === 'faqs') loadFaqs();
+  if (id === 'canned') loadCannedAdmin();
+  if (id === 'users') loadUsers();
+  if (id === 'reports') loadReports();
+}
+
+// ── Queue ─────────────────────────────────────────────────────────────────────
+async function loadQueue() {
+  try {
+    const { conversations } = await api('/agent/queue');
+    const pane = $('queuePane'); pane.innerHTML = '';
+    if (!conversations.length) pane.innerHTML = '<div class="qitem muted">No open conversations 🎉</div>';
+    for (const c of conversations) {
+      const div = document.createElement('div');
+      div.className = 'qitem' + (c.id === currentConvoId ? ' sel' : '');
+      const cust = c.cs_customers || {};
+      div.innerHTML = `
+        <div class="top"><span class="name">${esc(cust.name || '+' + cust.wa_phone)}</span>
+          <span class="chip ${c.status}">${c.status}</span></div>
+        <div class="snippet">${esc(c.summary || c.escalation_reason || 'Bot is handling')}</div>`;
+      div.onclick = () => openConvo(c.id);
+      pane.appendChild(div);
+    }
+  } catch (e) { console.error(e); }
+}
+
+// ── Conversation ──────────────────────────────────────────────────────────────
+async function openConvo(id) {
+  currentConvoId = id;
+  lastMessageCount = 0; reco = null; pendingDraft = null;
+  $('recoCard').style.display = 'none'; $('polishPreview').style.display = 'none'; $('clarify').style.display = 'none';
+  $('draft').value = '';
+  await refreshConvo(true);
+  clearInterval(convoTimer);
+  convoTimer = setInterval(() => refreshConvo(false), 4000);
+  loadQueue();
+}
+
+async function refreshConvo(scroll) {
+  if (!currentConvoId) return;
+  let data;
+  try { data = await api('/agent/conversations/' + currentConvoId); }
+  catch (e) { console.error(e); return; }
+  const { conversation: c, messages, withinWindow } = data;
+  const cust = c.cs_customers || {};
+
+  $('convoHeader').innerHTML = `
+    <div><strong>${esc(cust.name || 'Customer')}</strong> <span class="muted">+${esc(cust.wa_phone)} · ${esc(cust.country || '')}</span></div>
+    <span class="chip ${c.status}">${c.status}</span>
+    <div style="flex:1"></div>
+    ${c.status === 'queued' ? `<button onclick="claimConvo()">Claim</button>` : ''}
+    ${c.status !== 'closed' ? `<select id="closeCat" style="width:auto">
+        <option value="">Close as…</option><option>availability</option><option>refund</option>
+        <option>complaint</option><option>hours</option><option>other</option></select>` : ''}`;
+  const closeSel = $('closeCat');
+  if (closeSel) closeSel.onchange = () => closeSel.value && closeConvo(closeSel.value);
+
+  $('custInfo').innerHTML = `<h3>Customer</h3>
+    <div style="font-size:13px">${esc(cust.name || '—')}<br>+${esc(cust.wa_phone)}<br>${esc(cust.country || '')}</div>
+    <div class="muted" style="margin-top:4px">Escalation: ${esc(c.escalation_reason || '—')}</div>`;
+  $('summaryTxt').textContent = c.summary || '—';
+  $('windowWarn').style.display = withinWindow ? 'none' : 'block';
+
+  const box = $('messages');
+  const hadNew = messages.length !== lastMessageCount;
+  if (hadNew) {
+    box.innerHTML = '';
+    for (const m of messages) {
+      const cls = m.direction === 'inbound' ? 'inbound' : (m.sender_type === 'bot' ? 'bot' : 'agent');
+      const div = document.createElement('div');
+      div.className = 'msg ' + cls;
+      let lineage = '';
+      if (m.sender_type === 'agent' && m.draft_original && m.draft_original !== m.body) {
+        lineage = `<div class="lineage">✍️ original: “${esc(m.draft_original)}”</div>`;
+      }
+      const who = m.direction === 'inbound' ? '' : (m.sender_type === 'bot' ? '🤖 bot' : '👤 agent');
+      const failed = m.status === 'send_failed' ? ' · ❌ send failed' : '';
+      div.innerHTML = `${esc(m.body)}${lineage}<div class="meta">${who} ${new Date(m.created_at).toLocaleString()}${failed}</div>`;
+      box.appendChild(div);
+    }
+    if (scroll || messages.length > lastMessageCount) box.scrollTop = box.scrollHeight;
+
+    // New inbound customer message while we're handling it → fetch a suggestion.
+    const last = messages[messages.length - 1];
+    if (last && last.direction === 'inbound' && c.status !== 'bot' && c.status !== 'closed' &&
+        (!reco || reco.forCount !== messages.length)) {
+      fetchRecommendation(messages.length);
+    }
+    lastMessageCount = messages.length;
+  }
+}
+
+async function fetchRecommendation(forCount) {
+  try {
+    const r = await api(`/agent/conversations/${currentConvoId}/recommend`, { method: 'POST' });
+    reco = { text: r.reply, notes: r.notes, shown: true, forCount };
+    $('recoText').textContent = r.reply;
+    $('recoNotes').textContent = r.notes || '';
+    $('recoCard').style.display = 'block';
+  } catch (e) { console.error(e); }
+}
+$('recoUse').onclick = () => { if (reco) { $('draft').value = reco.text; reco.usedVerbatim = true; $('recoCard').style.display = 'none'; $('draft').focus(); } };
+$('recoDismiss').onclick = () => { $('recoCard').style.display = 'none'; };
+
+async function claimConvo() {
+  await api(`/agent/conversations/${currentConvoId}/claim`, { method: 'POST' });
+  toast('Conversation claimed'); refreshConvo(false); loadQueue();
+}
+async function closeConvo(category) {
+  await api(`/agent/conversations/${currentConvoId}/close`, { method: 'POST', body: JSON.stringify({ category }) });
+  toast('Closed as ' + category); currentConvoId = null; clearInterval(convoTimer);
+  $('convoHeader').innerHTML = '<div class="muted">Select a conversation</div>';
+  $('messages').innerHTML = ''; loadQueue();
+}
+
+// ── Compose: polish-first sending ────────────────────────────────────────────
+$('polishBtn').onclick = polishDraft;
+$('draft').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); polishDraft(); }
+});
+
+async function polishDraft() {
+  const draft = $('draft').value.trim();
+  if (!draft || !currentConvoId) return;
+  $('clarify').style.display = 'none';
+
+  // A suggestion sent verbatim is already on-brand — skip the polish hop.
+  if (reco && reco.usedVerbatim && draft === reco.text) {
+    return doSend(draft, { recommendationText: reco.text, recommendationAction: 'sent' });
+  }
+
+  $('polishBtn').disabled = true; $('polishBtn').textContent = '…';
+  try {
+    const r = await api('/agent/polish', { method: 'POST', body: JSON.stringify({ draft, conversationId: currentConvoId }) });
+    if (r.needs_clarification) {
+      $('clarify').innerHTML = `🤔 <strong>Quick check before sending:</strong> ${esc(r.clarification_question)}`;
+      $('clarify').style.display = 'block';
+      return;
+    }
+    pendingDraft = draft;
+    $('polishedText').value = r.polished;
+    $('polishPreview').style.display = 'block';
+    $('sendPolished').focus();
+  } catch (e) { toast(e.message); }
+  finally { $('polishBtn').disabled = false; $('polishBtn').textContent = 'Polish ➜'; }
+}
+
+$('sendPolished').onclick = () => {
+  const finalText = $('polishedText').value.trim();
+  if (!finalText) return;
+  const recMeta = reco && reco.shown
+    ? { recommendationText: reco.text, recommendationAction: pendingDraft === reco.text ? 'edited' : 'ignored' }
+    : {};
+  doSend(finalText, { draftOriginal: pendingDraft, draftPolished: $('polishedText').value, ...recMeta });
+};
+$('cancelPolish').onclick = () => { $('polishPreview').style.display = 'none'; pendingDraft = null; };
+
+async function doSend(body, meta) {
+  try {
+    await api('/agent/send', { method: 'POST', body: JSON.stringify({ conversationId: currentConvoId, body, ...meta }) });
+    $('draft').value = ''; pendingDraft = null; reco = null;
+    $('polishPreview').style.display = 'none'; $('recoCard').style.display = 'none';
+    lastMessageCount = 0; // force re-render
+    refreshConvo(true);
+  } catch (e) {
+    if (e.data && e.data.outsideWindow) $('windowWarn').style.display = 'block';
+    toast(e.message);
+  }
+}
+
+// ── Side panel: stores + canned ───────────────────────────────────────────────
+let storeSearchTimer = null;
+$('storeSearch').addEventListener('input', e => {
+  clearTimeout(storeSearchTimer);
+  storeSearchTimer = setTimeout(() => loadStoresPanel(e.target.value.trim()), 250);
+});
+async function loadStoresPanel(q) {
+  try {
+    const { stores } = await api('/agent/stores' + (q ? `?q=${encodeURIComponent(q)}` : ''));
+    $('storeResults').innerHTML = stores.slice(0, 8).map(s => `
+      <div class="storeCard"><strong>${esc(s.name)}</strong> · ${esc(s.country)}<br>
+        ${esc([s.mall, s.city].filter(Boolean).join(', '))}<br>
+        📞 ${esc(s.phone || '—')}<br>🕐 ${esc(s.hours || '—')}
+        ${s.legacy_whatsapp ? `<br><span class="muted">old WhatsApp (retired): ${esc(s.legacy_whatsapp)}</span>` : ''}
+      </div>`).join('') || '<div class="muted">No stores found</div>';
+  } catch (e) { console.error(e); }
+}
+async function loadCanned() {
+  try {
+    const { flows } = await api('/agent/canned');
+    $('cannedList').innerHTML = '';
+    for (const f of flows) {
+      const b = document.createElement('button');
+      b.className = 'cannedBtn'; b.textContent = f.name;
+      b.onclick = () => { $('draft').value = f.content; $('draft').focus(); };
+      $('cannedList').appendChild(b);
+    }
+    if (!flows.length) $('cannedList').innerHTML = '<div class="muted">None yet</div>';
+  } catch (e) { console.error(e); }
+}
+
+// ── Supervisor: knowledge ─────────────────────────────────────────────────────
+async function loadKb() {
+  const { docs } = await api('/admin/kb');
+  for (const key of ['tone', 'returns_policy']) {
+    const el = key === 'tone' ? $('kbTone') : $('kbReturns_policy');
+    el.value = docs[key]?.content || '';
+    $('kb' + (key === 'tone' ? 'Tone' : 'Returns_policy') + 'Meta').textContent =
+      docs[key] ? `v${docs[key].version} · ${docs[key].updated_by || ''}` : 'not set yet';
+  }
+}
+async function saveKb(key) {
+  const content = (key === 'tone' ? $('kbTone') : $('kbReturns_policy')).value;
+  await api('/admin/kb', { method: 'PUT', body: JSON.stringify({ key, content }) });
+  toast('Saved'); loadKb();
+}
+
+// ── Supervisor: stores / faqs / canned / users (thin CRUD) ───────────────────
+async function loadStoresAdmin() {
+  const { rows } = await api('/admin/stores');
+  $('storesTable').innerHTML = '<tr><th>Name</th><th>Mall</th><th>City</th><th>CC</th><th>Phone</th><th>Hours</th><th>Active</th><th></th></tr>' +
+    rows.map(s => `<tr><td>${esc(s.name)}</td><td>${esc(s.mall || '')}</td><td>${esc(s.city || '')}</td><td>${esc(s.country)}</td>
+      <td>${esc(s.phone || '')}</td><td>${esc(s.hours || '')}</td><td>${s.active ? '✅' : '—'}</td>
+      <td><button class="ghost" onclick="toggleRow('stores','${s.id}',${!s.active})">${s.active ? 'retire' : 'restore'}</button></td></tr>`).join('');
+}
+async function addStore() {
+  if (!$('st_name').value.trim()) return toast('Name required');
+  await api('/admin/stores', { method: 'POST', body: JSON.stringify({
+    name: $('st_name').value.trim(), mall: $('st_mall').value.trim() || null, city: $('st_city').value.trim() || null,
+    country: $('st_country').value, phone: $('st_phone').value.trim() || null,
+    hours: $('st_hours').value.trim() || null, legacy_whatsapp: $('st_legacy').value.trim() || null,
+  })});
+  ['st_name','st_mall','st_city','st_phone','st_hours','st_legacy'].forEach(id => $(id).value = '');
+  toast('Store added'); loadStoresAdmin();
+}
+async function loadFaqs() {
+  const { rows } = await api('/admin/faqs');
+  $('faqsTable').innerHTML = '<tr><th>Q</th><th>A</th><th>Lang</th><th>Active</th><th></th></tr>' +
+    rows.map(f => `<tr><td>${esc(f.question)}</td><td>${esc(f.answer)}</td><td>${f.language}</td><td>${f.active ? '✅' : '—'}</td>
+      <td><button class="ghost" onclick="toggleRow('faqs','${f.id}',${!f.active})">${f.active ? 'disable' : 'enable'}</button></td></tr>`).join('');
+}
+async function addFaq() {
+  if (!$('fq_q').value.trim() || !$('fq_a').value.trim()) return toast('Question and answer required');
+  await api('/admin/faqs', { method: 'POST', body: JSON.stringify({
+    question: $('fq_q').value.trim(), answer: $('fq_a').value.trim(), language: $('fq_lang').value,
+  })});
+  $('fq_q').value = ''; $('fq_a').value = '';
+  toast('FAQ added'); loadFaqs();
+}
+async function loadCannedAdmin() {
+  const { rows } = await api('/admin/canned');
+  $('cannedTable').innerHTML = '<tr><th>Name</th><th>Text</th><th>Active</th><th></th></tr>' +
+    rows.map(f => `<tr><td>${esc(f.name)}</td><td>${esc(f.content)}</td><td>${f.active ? '✅' : '—'}</td>
+      <td><button class="ghost" onclick="toggleRow('canned','${f.id}',${!f.active})">${f.active ? 'disable' : 'enable'}</button></td></tr>`).join('');
+}
+async function addCanned() {
+  if (!$('cf_name').value.trim() || !$('cf_content').value.trim()) return toast('Name and text required');
+  await api('/admin/canned', { method: 'POST', body: JSON.stringify({ name: $('cf_name').value.trim(), content: $('cf_content').value.trim() }) });
+  $('cf_name').value = ''; $('cf_content').value = '';
+  toast('Flow added'); loadCannedAdmin(); loadCanned();
+}
+async function toggleRow(name, id, active) {
+  await api(`/admin/${name}/${id}`, { method: 'PUT', body: JSON.stringify({ active }) });
+  ({ stores: loadStoresAdmin, faqs: loadFaqs, canned: loadCannedAdmin })[name]();
+}
+async function loadUsers() {
+  const { users } = await api('/admin/users');
+  $('usersTable').innerHTML = '<tr><th>Name</th><th>Email</th><th>Role</th><th>Active</th><th></th></tr>' +
+    users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${u.role}</td><td>${u.active ? '✅' : '—'}</td>
+      <td><button class="ghost" onclick="toggleUser('${u.id}',${!u.active})">${u.active ? 'deactivate' : 'reactivate'}</button></td></tr>`).join('');
+}
+async function addUser() {
+  if (!$('u_email').value.trim() || !$('u_name').value.trim() || !$('u_password').value) return toast('All fields required');
+  await api('/admin/users', { method: 'POST', body: JSON.stringify({
+    email: $('u_email').value.trim(), name: $('u_name').value.trim(),
+    role: $('u_role').value, password: $('u_password').value,
+  })});
+  ['u_email','u_name','u_password'].forEach(id => $(id).value = '');
+  toast('User added'); loadUsers();
+}
+async function toggleUser(id, active) {
+  await api(`/admin/users/${id}`, { method: 'PUT', body: JSON.stringify({ active }) });
+  loadUsers();
+}
+
+// ── Supervisor: reports & export ─────────────────────────────────────────────
+async function loadReports() {
+  const qs = new URLSearchParams();
+  if ($('rp_from').value) qs.set('from', $('rp_from').value);
+  if ($('rp_to').value) qs.set('to', $('rp_to').value);
+  const r = await api('/admin/reports?' + qs);
+  const stat = (v, l) => `<div class="stat"><div class="v">${v ?? '—'}</div><div class="l">${l}</div></div>`;
+  $('statGrid').innerHTML =
+    stat(r.conversations.total, 'conversations') +
+    stat(r.conversations.botHandledPct !== null ? r.conversations.botHandledPct + '%' : '—', 'fully handled by bot') +
+    stat(r.avgFirstHumanReplyMins !== null ? r.avgFirstHumanReplyMins + 'm' : '—', 'avg first human reply') +
+    stat(r.polishing.aiEditedPct !== null ? r.polishing.aiEditedPct + '%' : '—', 'agent msgs polished by AI') +
+    stat(r.polishing.recommendationAcceptancePct !== null ? r.polishing.recommendationAcceptancePct + '%' : '—', 'suggestions accepted');
+  $('catBreakdown').innerHTML = '<h3 style="font-size:14px">Categories</h3>' +
+    Object.entries(r.categories).map(([k, v]) => `<span class="chip queued" style="margin-right:6px">${esc(k)}: ${v}</span>`).join('') || '';
+}
+async function doExport(format) {
+  const qs = new URLSearchParams({ format });
+  if ($('ex_from').value) qs.set('from', $('ex_from').value);
+  if ($('ex_to').value) qs.set('to', $('ex_to').value);
+  if ($('ex_phone').value.trim()) qs.set('phone', $('ex_phone').value.trim());
+  const res = await fetch(API + '/admin/export?' + qs, { headers: { 'Authorization': 'Bearer ' + token } });
+  if (!res.ok) return toast('Export failed');
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `elc-cs-export.${format}`;
+  a.click(); URL.revokeObjectURL(a.href);
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+if (token && me) boot();
+</script>
+</body>
+</html>

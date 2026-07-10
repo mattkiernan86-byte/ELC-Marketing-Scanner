@@ -1,0 +1,23 @@
+# Cloudflare Worker config for the ELC CS Console backend.
+# Same deploy conventions as Jack:
+#   npx wrangler deploy                 -> production (elcapp-cs)
+#   npx wrangler deploy --env staging   -> staging    (elcapp-cs-staging)
+#
+# Secrets are NOT stored here. Set once per environment:
+#   npx wrangler secret put ANTHROPIC_KEY            [--env staging]
+#   npx wrangler secret put SUPABASE_URL             [--env staging]
+#   npx wrangler secret put SUPABASE_KEY             [--env staging]  # service_role (RLS locked)
+#   npx wrangler secret put SESSION_SECRET           [--env staging]  # long random string
+#   npx wrangler secret put ADMIN_PASSWORD           [--env staging]  # first-user bootstrap only
+#   npx wrangler secret put WHATSAPP_TOKEN           [--env staging]  # Cloud API system-user token
+#   npx wrangler secret put WHATSAPP_PHONE_NUMBER_ID [--env staging]
+#   npx wrangler secret put WHATSAPP_VERIFY_TOKEN    [--env staging]  # your chosen webhook verify string
+#   npx wrangler secret put WHATSAPP_APP_SECRET      [--env staging]  # Meta app secret (signature check)
+# optional: CORS_EXTRA_ORIGINS — comma-separated extra allowed origins
+
+name = "elcapp-cs"
+main = "worker.js"
+compatibility_date = "2026-07-01"
+
+[env.staging]
+name = "elcapp-cs-staging"
