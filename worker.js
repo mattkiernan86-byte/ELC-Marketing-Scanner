@@ -128,6 +128,15 @@ async function handleInboundMessage(env, msg) {
   await runBotTurn(env, convo, customer, msg.text);
 }
 
+// Sum today's AI spend (UTC day) from the per-message cost ledger. Cheap at
+// pilot volumes; the `cost_usd=gt.0` filter keeps it to messages that hit a model.
+async function todaySpendUsd(env) {
+  const since = new Date().toISOString().slice(0, 10); // YYYY-MM-DD, UTC
+  const rows = await sbRows(env,
+    `cs_messages?created_at=gte.${since}T00:00:00Z&cost_usd=gt.0&select=cost_usd&limit=20000`);
+  return rows.reduce((sum, r) => sum + (Number(r.cost_usd) || 0), 0);
+}
+
 async function runBotTurn(env, convo, customer, text) {
   // Layer 1: deterministic triggers that must never depend on model judgment.
   const hard = deterministicEscalation(text, convo.bot_failures);
@@ -135,6 +144,23 @@ async function runBotTurn(env, convo, customer, text) {
     await escalateConversation(env, convo, hard.reason);
     await sendBotMessage(env, customer.wa_phone, convo.id,
       "I'm passing you to our team now — they'll reply here shortly. Thank you for your patience!");
+    return;
+  }
+
+  // Layer 1.5: daily spend cap. If today's AI spend has hit the cap, stop
+  // calling the model and hand to the team. The handover uses no AI (a plain
+  // status change, not an AI summary), so it costs nothing — a hard ceiling
+  // that a spammer or a runaway loop cannot push past. `daily_spend_cap_usd`=0
+  // disables it; change it from Admin → Settings.
+  const cap = Number(await getSetting(env, 'daily_spend_cap_usd', 25)) || 0;
+  if (cap > 0 && (await todaySpendUsd(env)) >= cap) {
+    logErr('daily-cap', `AI spend cap $${cap} reached — routing to a human`);
+    await sb(env, `cs_conversations?id=eq.${convo.id}`, {
+      method: 'PATCH',
+      body: { status: 'queued', escalated_at: new Date().toISOString(), escalation_reason: 'daily_cap' },
+    });
+    await sendBotMessage(env, customer.wa_phone, convo.id,
+      "Thanks for your message! I'm connecting you with our team, who'll reply here as soon as they can.");
     return;
   }
 

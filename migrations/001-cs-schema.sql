@@ -141,8 +141,9 @@ create table if not exists cs_settings (
   value  jsonb not null
 );
 insert into cs_settings (key, value) values
-  ('bot_model',        '"claude-opus-4-8"'),
+  ('bot_model',        '"claude-haiku-4-5"'),
   ('polish_model',     '"claude-haiku-4-5"'),
+  ('daily_spend_cap_usd', '25'),
   ('no_agent_message', '"Our team isn''t available right now. We''ll reply as soon as we''re back — usually within a few hours. If it''s urgent, please call us on 800 ELC (800 352)."'),
   ('business_hours',   '"Sun–Thu 09:00–18:00 GST"')
 on conflict (key) do nothing;
