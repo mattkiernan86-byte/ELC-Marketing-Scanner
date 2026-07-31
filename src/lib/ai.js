@@ -1,6 +1,7 @@
 // ─── AI layer: three prompt profiles over one shared knowledge context ──────
-//   1. botReply       — tier-1 answers to customers (quality model)
-//   2. recommendReply — suggested agent replies in the console (quality model)
+//   1. botReply       — tier-1 answers to customers (Haiku by default; override
+//                       with the `bot_model` setting for a higher-quality model)
+//   2. recommendReply — suggested agent replies in the console (same `bot_model`)
 //   3. polishReply    — rewrite the agent's draft on-brand (fast model, <2s)
 // All three call the Messages API directly with fetch() — same zero-dependency
 // pattern as Jack's worker — with structured outputs (output_config.format)
@@ -97,7 +98,7 @@ Keep replies short and WhatsApp-friendly. A single 👋 in a first greeting is f
 export async function botReply(env, historyTurns) {
   const [kb, model] = await Promise.all([
     getKnowledgeContext(env),
-    getSetting(env, 'bot_model', 'claude-opus-4-8'),
+    getSetting(env, 'bot_model', 'claude-haiku-4-5'),
   ]);
   const result = await callClaude(env, {
     model, profileInstructions: BOT_INSTRUCTIONS, kbContext: kb,
@@ -131,7 +132,7 @@ You may reference the policy document, store directory and FAQs. Where the agent
 export async function recommendReply(env, historyTurns) {
   const [kb, model] = await Promise.all([
     getKnowledgeContext(env),
-    getSetting(env, 'bot_model', 'claude-opus-4-8'),
+    getSetting(env, 'bot_model', 'claude-haiku-4-5'),
   ]);
   return callClaude(env, {
     model, profileInstructions: RECOMMEND_INSTRUCTIONS, kbContext: kb,
