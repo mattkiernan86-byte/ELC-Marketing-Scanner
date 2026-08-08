@@ -243,6 +243,12 @@
         <div id="catBreakdown" style="margin-top:14px"></div>
       </div>
       <div class="card">
+        <h2>AI spend</h2>
+        <div class="muted">Every model call — bot replies, polish, suggestions and handover summaries. The daily cap pauses AI (bot hands to humans, polish/suggest pause) when today's total reaches it.</div>
+        <div class="statGrid" id="costGrid"></div>
+        <div id="costBreakdown" class="muted" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
         <h2>Legal export</h2>
         <div class="muted">Full conversation records — every message with its recommendation, original draft, polished text and final sent text.</div>
         <div class="formRow" style="max-width:760px">
@@ -253,17 +259,56 @@
         </div>
       </div>
     </div>
+
+    <div class="view adminWrap" id="view-settings">
+      <div class="card">
+        <h2>AI models &amp; spend cap</h2>
+        <div class="muted">These were database-only knobs until now. Changes apply within seconds — no deploy.</div>
+        <div class="formRow" style="max-width:820px">
+          <div><label class="muted">Bot &amp; suggestions model</label>
+            <select id="set_bot_model">
+              <option value="claude-haiku-4-5">claude-haiku-4-5 (fast, cheap)</option>
+              <option value="claude-sonnet-5">claude-sonnet-5 (smarter)</option>
+              <option value="claude-opus-5">claude-opus-5 (strongest)</option>
+            </select></div>
+          <div><label class="muted">Polish model</label>
+            <select id="set_polish_model">
+              <option value="claude-haiku-4-5">claude-haiku-4-5 (fast, cheap)</option>
+              <option value="claude-sonnet-5">claude-sonnet-5 (smarter)</option>
+            </select></div>
+          <div><label class="muted">Daily spend cap (USD, 0 = off)</label>
+            <input id="set_cap" type="number" min="0" step="1"></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Business hours &amp; after-hours reply</h2>
+        <div class="muted">Outside these hours the bot's handover message becomes the after-hours reply below, so customers aren't promised an instant human.</div>
+        <div class="formRow" style="max-width:820px">
+          <div style="min-width:200px"><label class="muted">Days open</label>
+            <div id="set_days" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div></div>
+          <div><label class="muted">Open (GST)</label><input id="set_open" type="time"></div>
+          <div><label class="muted">Close (GST)</label><input id="set_close" type="time"></div>
+          <div style="min-width:160px"><label class="muted">After-hours reply on</label>
+            <select id="set_hours_enabled"><option value="true">Enabled</option><option value="false">Disabled</option></select></div>
+        </div>
+        <label class="muted" style="display:block;margin-top:12px">After-hours reply</label>
+        <textarea id="set_no_agent" rows="3"></textarea>
+      </div>
+      <div class="formRow" style="max-width:300px"><button onclick="saveSettings()">Save settings</button></div>
+    </div>
   </main>
 </div>
 <div id="toast"></div>
 
 <script>
-// ── API base: picked by hostname, same convention as Jack ────────────────────
+// ── API base: picked by hostname, same convention as Jack/Shift ──────────────
+// Real worker hosts committed (previously placeholders — the deployed console
+// was carrying a hand-edited copy, and a redeploy would have severed it).
 const API = location.hostname === 'localhost' || location.hostname === '127.0.0.1'
   ? 'http://localhost:8787'
   : location.hostname.includes('--elcapp-cs')
-    ? 'https://elcapp-cs-staging.YOUR-SUBDOMAIN.workers.dev'
-    : 'https://elcapp-cs.YOUR-SUBDOMAIN.workers.dev';
+    ? 'https://elcapp-cs-staging.matt-kiernan86.workers.dev'
+    : 'https://elcapp-cs.matt-kiernan86.workers.dev';
 
 let token = sessionStorage.getItem('cs_token') || null;
 let me = JSON.parse(sessionStorage.getItem('cs_user') || 'null');
@@ -316,6 +361,7 @@ const TABS = [
   { id: 'canned', label: 'Canned', role: 'supervisor' },
   { id: 'users', label: 'Team', role: 'supervisor' },
   { id: 'reports', label: 'Reports', role: 'supervisor' },
+  { id: 'settings', label: 'Settings', role: 'supervisor' },
 ];
 
 function boot() {
@@ -332,6 +378,7 @@ function boot() {
   }
   showTab('inbox');
   loadCanned(); loadStoresPanel('');
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
   clearInterval(queueTimer);
   queueTimer = setInterval(loadQueue, 5000);
   loadQueue();
@@ -347,12 +394,44 @@ function showTab(id) {
   if (id === 'canned') loadCannedAdmin();
   if (id === 'users') loadUsers();
   if (id === 'reports') loadReports();
+  if (id === 'settings') loadSettings();
+}
+
+// ── Queue alerts: a new queued conversation must be LOUD ─────────────────────
+// Browser notification + a short beep + a title badge — because the 5s poll
+// only helps someone already staring at the tab.
+let knownQueuedIds = null;   // null until the first load — never alert on boot
+function alertNewQueued(convos) {
+  const queued = convos.filter(c => c.status === 'queued');
+  document.title = (queued.length ? `(${queued.length}) ` : '') + 'ELC Customer Service Console';
+  if (knownQueuedIds === null) { knownQueuedIds = new Set(queued.map(c => c.id)); return; }
+  const fresh = queued.filter(c => !knownQueuedIds.has(c.id));
+  knownQueuedIds = new Set(queued.map(c => c.id));
+  if (!fresh.length) return;
+  try {   // beep — WebAudio needs no asset and no permission
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ac.createOscillator(), g = ac.createGain();
+    osc.connect(g); g.connect(ac.destination);
+    osc.frequency.value = 880; g.gain.setValueAtTime(0.08, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.4);
+    osc.start(); osc.stop(ac.currentTime + 0.4);
+  } catch (e) { /* audio blocked until first interaction — fine */ }
+  if ('Notification' in window && Notification.permission === 'granted') {
+    for (const c of fresh.slice(0, 3)) {
+      const cust = c.cs_customers || {};
+      new Notification('🔔 Customer waiting — ELC CS', {
+        body: `${cust.name || '+' + cust.wa_phone}: ${c.summary || c.escalation_reason || 'escalated'}`,
+        tag: 'cs-' + c.id,
+      });
+    }
+  }
 }
 
 // ── Queue ─────────────────────────────────────────────────────────────────────
 async function loadQueue() {
   try {
     const { conversations } = await api('/agent/queue');
+    alertNewQueued(conversations);
     const pane = $('queuePane'); pane.innerHTML = '';
     if (!conversations.length) pane.innerHTML = '<div class="qitem muted">No open conversations 🎉</div>';
     for (const c of conversations) {
@@ -486,7 +565,18 @@ async function polishDraft() {
     $('polishedText').value = r.polished;
     $('polishPreview').style.display = 'block';
     $('sendPolished').focus();
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    if (e.data && e.data.capReached) {
+      // Cap hit: polish is paused but the customer still gets an answer —
+      // the raw draft goes into the review box for an unpolished send.
+      pendingDraft = draft;
+      $('polishedText').value = draft;
+      $('polishPreview').style.display = 'block';
+      toast(e.message);
+      return;
+    }
+    toast(e.message);
+  }
   finally { $('polishBtn').disabled = false; $('polishBtn').textContent = 'Polish ➜'; }
 }
 
@@ -628,7 +718,58 @@ async function toggleUser(id, active) {
   loadUsers();
 }
 
+// ── Supervisor: settings ─────────────────────────────────────────────────────
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function settingVal(rows, key, fallback) {
+  const r = rows.find(s => s.key === key);
+  return r === undefined ? fallback : r.value;
+}
+async function loadSettings() {
+  const { settings } = await api('/admin/settings');
+  $('set_bot_model').value = settingVal(settings, 'bot_model', 'claude-haiku-4-5');
+  $('set_polish_model').value = settingVal(settings, 'polish_model', 'claude-haiku-4-5');
+  $('set_cap').value = Number(settingVal(settings, 'daily_spend_cap_usd', 25)) || 0;
+  $('set_no_agent').value = settingVal(settings, 'no_agent_message', '') || '';
+  const hours = settingVal(settings, 'business_hours_json', {}) || {};
+  $('set_hours_enabled').value = String(hours.enabled !== false);
+  $('set_open').value = hours.open || '09:00';
+  $('set_close').value = hours.close || '18:00';
+  const days = Array.isArray(hours.days) ? hours.days.map(Number) : [0, 1, 2, 3, 4];
+  $('set_days').innerHTML = DAY_NAMES.map((n, i) =>
+    `<label style="display:flex;align-items:center;gap:3px;font-size:13px">
+       <input type="checkbox" class="dayCb" data-day="${i}" style="width:auto" ${days.includes(i) ? 'checked' : ''}>${n}</label>`).join('');
+}
+async function saveSettings() {
+  const days = [...document.querySelectorAll('.dayCb:checked')].map(cb => Number(cb.dataset.day));
+  const put = (key, value) => api('/admin/settings', { method: 'PUT', body: JSON.stringify({ key, value }) });
+  try {
+    await put('bot_model', $('set_bot_model').value);
+    await put('polish_model', $('set_polish_model').value);
+    await put('daily_spend_cap_usd', Number($('set_cap').value) || 0);
+    await put('no_agent_message', $('set_no_agent').value);
+    await put('business_hours_json', {
+      enabled: $('set_hours_enabled').value === 'true',
+      days, open: $('set_open').value || '09:00', close: $('set_close').value || '18:00', utc_offset: 4,
+    });
+    toast('Settings saved');
+  } catch (e) { toast('Save failed: ' + e.message); }
+}
+
 // ── Supervisor: reports & export ─────────────────────────────────────────────
+async function loadCosts() {
+  try {
+    const r = await api('/admin/costs');
+    const usd = v => '$' + (Number(v) || 0).toFixed(2);
+    const stat = (v, l) => `<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+    $('costGrid').innerHTML =
+      stat(usd(r.today.total_usd), 'AI spend today') +
+      stat(r.daily_cap_usd ? usd(r.daily_cap_usd) : 'off', 'daily cap') +
+      stat(usd(r.month.total_usd), 'this month');
+    const parts = Object.entries(r.month.by_path).filter(([, v]) => v.calls > 0)
+      .map(([k, v]) => `${k}: ${v.calls} calls · ${usd(v.cost_usd)}`);
+    $('costBreakdown').textContent = parts.length ? 'This month — ' + parts.join('  ·  ') : 'No AI calls this month yet.';
+  } catch (e) { console.error(e); }
+}
 async function loadReports() {
   const qs = new URLSearchParams();
   if ($('rp_from').value) qs.set('from', $('rp_from').value);
@@ -643,6 +784,7 @@ async function loadReports() {
     stat(r.polishing.recommendationAcceptancePct !== null ? r.polishing.recommendationAcceptancePct + '%' : '—', 'suggestions accepted');
   $('catBreakdown').innerHTML = '<h3 style="font-size:14px">Categories</h3>' +
     Object.entries(r.categories).map(([k, v]) => `<span class="chip queued" style="margin-right:6px">${esc(k)}: ${v}</span>`).join('') || '';
+  loadCosts();
 }
 async function doExport(format) {
   const qs = new URLSearchParams({ format });

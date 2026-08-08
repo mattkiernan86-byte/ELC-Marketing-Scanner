@@ -7,6 +7,10 @@
 //   ADMIN_PASSWORD (first-user bootstrap only),
 //   WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_VERIFY_TOKEN,
 //   WHATSAPP_APP_SECRET, [CORS_EXTRA_ORIGINS]
+// Optional (each feature is a quiet no-op without its secrets):
+//   RESEND_KEY + CS_ALERT_TO [+ CS_ALERT_FROM] — escalation email alerts
+//   CS_METRICS_KEY — enables the read-only /mc/costs + /mc/status endpoints
+//                    that Mission Control and Jack pull from
 
 export const APP_VERSION = '0.1.0';
 
@@ -23,6 +27,8 @@ import {
 import { deterministicEscalation, MAX_BOT_FAILURES } from './src/lib/escalation.js';
 import { botReply, recommendReply, polishReply, summarizeConversation, historyToTurns } from './src/lib/ai.js';
 import { getSetting, invalidateKbCache } from './src/lib/kb.js';
+import { sendEscalationAlert } from './src/lib/notify.js';
+import { isWithinBusinessHours } from './src/lib/hours.js';
 
 // ── Route table ───────────────────────────────────────────────────────────────
 // auth: null (public) | 'agent' (any logged-in user) | 'supervisor'
@@ -121,20 +127,61 @@ async function handleInboundMessage(env, msg) {
 
   if (msg.text === null) {
     await escalateConversation(env, convo, 'unsupported_media');
-    await sendBotMessage(env, customer.wa_phone, convo.id,
-      "Thanks for sending that through! I'm passing you to our team — they'll take a look and reply here shortly.");
+    await sendBotMessage(env, customer.wa_phone, convo.id, await handoverText(env,
+      "Thanks for sending that through! I'm passing you to our team — they'll take a look and reply here shortly."));
     return;
   }
   await runBotTurn(env, convo, customer, msg.text);
 }
 
-// Sum today's AI spend (UTC day) from the per-message cost ledger. Cheap at
-// pilot volumes; the `cost_usd=gt.0` filter keeps it to messages that hit a model.
+// Sum today's AI spend (UTC day) across BOTH ledgers: bot turns live on
+// cs_messages, console AI (polish / recommend / handover summaries) on
+// cs_ai_usage. Cheap at pilot volumes; `cost_usd=gt.0` keeps it to rows that
+// actually hit a model.
 async function todaySpendUsd(env) {
   const since = new Date().toISOString().slice(0, 10); // YYYY-MM-DD, UTC
-  const rows = await sbRows(env,
-    `cs_messages?created_at=gte.${since}T00:00:00Z&cost_usd=gt.0&select=cost_usd&limit=20000`);
-  return rows.reduce((sum, r) => sum + (Number(r.cost_usd) || 0), 0);
+  const [bot, console_] = await Promise.all([
+    sbRows(env, `cs_messages?created_at=gte.${since}T00:00:00Z&cost_usd=gt.0&select=cost_usd&limit=20000`),
+    sbRows(env, `cs_ai_usage?created_at=gte.${since}T00:00:00Z&cost_usd=gt.0&select=cost_usd&limit=20000`)
+      .catch(() => []),   // table may predate migration 003 — never block the bot on it
+  ]);
+  return [...bot, ...console_].reduce((sum, r) => sum + (Number(r.cost_usd) || 0), 0);
+}
+
+// The one cap check every AI path shares. cap=0 disables. Previously only the
+// bot path was guarded, so a supervisor clicking Suggest could spend past the
+// ceiling all afternoon.
+async function spendCapReached(env) {
+  const cap = Number(await getSetting(env, 'daily_spend_cap_usd', 25)) || 0;
+  if (cap <= 0) return { capped: false, cap };
+  return { capped: (await todaySpendUsd(env)) >= cap, cap };
+}
+
+// Ledger row for every non-bot AI call (bot turns are recorded on the message
+// itself in sendBotMessage). Best-effort: a ledger hiccup never fails the call.
+async function recordAiUsage(env, path, aiResult, extras = {}) {
+  try {
+    await sbInsert(env, 'cs_ai_usage', {
+      path, model: aiResult?.model || null,
+      tokens_in: aiResult?.tokensIn || 0, tokens_out: aiResult?.tokensOut || 0,
+      cost_usd: aiResult?.costUsd || 0,
+      conversation_id: extras.conversationId || null, agent_id: extras.agentId || null,
+    });
+  } catch (e) { logErr(`recordAiUsage ${path}`, e); }
+}
+
+// The bot's handover line, business-hours aware: inside hours it says the team
+// will reply shortly; outside hours it sends the supervisor-editable
+// no_agent_message so the customer isn't promised a reply nobody will send.
+async function handoverText(env, fallback) {
+  try {
+    const cfg = await getSetting(env, 'business_hours_json', null);
+    if (!isWithinBusinessHours(cfg)) {
+      const msg = await getSetting(env, 'no_agent_message', null);
+      if (msg && String(msg).trim()) return String(msg);
+    }
+  } catch (e) { logErr('handoverText', e); }
+  return fallback;
 }
 
 async function runBotTurn(env, convo, customer, text) {
@@ -142,25 +189,22 @@ async function runBotTurn(env, convo, customer, text) {
   const hard = deterministicEscalation(text, convo.bot_failures);
   if (hard.escalate) {
     await escalateConversation(env, convo, hard.reason);
-    await sendBotMessage(env, customer.wa_phone, convo.id,
-      "I'm passing you to our team now — they'll reply here shortly. Thank you for your patience!");
+    await sendBotMessage(env, customer.wa_phone, convo.id, await handoverText(env,
+      "I'm passing you to our team now — they'll reply here shortly. Thank you for your patience!"));
     return;
   }
 
   // Layer 1.5: daily spend cap. If today's AI spend has hit the cap, stop
-  // calling the model and hand to the team. The handover uses no AI (a plain
-  // status change, not an AI summary), so it costs nothing — a hard ceiling
-  // that a spammer or a runaway loop cannot push past. `daily_spend_cap_usd`=0
-  // disables it; change it from Admin → Settings.
-  const cap = Number(await getSetting(env, 'daily_spend_cap_usd', 25)) || 0;
-  if (cap > 0 && (await todaySpendUsd(env)) >= cap) {
+  // calling the model and hand to the team. The handover uses no AI (noAI
+  // skips the summary), so it costs nothing — a hard ceiling that a spammer
+  // or a runaway loop cannot push past. `daily_spend_cap_usd`=0 disables it;
+  // change it from Admin → Settings.
+  const { capped, cap } = await spendCapReached(env);
+  if (capped) {
     logErr('daily-cap', `AI spend cap $${cap} reached — routing to a human`);
-    await sb(env, `cs_conversations?id=eq.${convo.id}`, {
-      method: 'PATCH',
-      body: { status: 'queued', escalated_at: new Date().toISOString(), escalation_reason: 'daily_cap' },
-    });
-    await sendBotMessage(env, customer.wa_phone, convo.id,
-      "Thanks for your message! I'm connecting you with our team, who'll reply here as soon as they can.");
+    await escalateConversation(env, convo, 'daily_cap', null, { noAI: true });
+    await sendBotMessage(env, customer.wa_phone, convo.id, await handoverText(env,
+      "Thanks for your message! I'm connecting you with our team, who'll reply here as soon as they can."));
     return;
   }
 
@@ -173,8 +217,8 @@ async function runBotTurn(env, convo, customer, text) {
   } catch (e) {
     logErr('botReply', e);
     await escalateConversation(env, convo, 'bot_error');
-    await sendBotMessage(env, customer.wa_phone, convo.id,
-      "I'm passing you to our team — they'll reply here shortly.");
+    await sendBotMessage(env, customer.wa_phone, convo.id, await handoverText(env,
+      "I'm passing you to our team — they'll reply here shortly."));
     return;
   }
 
@@ -191,8 +235,8 @@ async function runBotTurn(env, convo, customer, text) {
   // Two consecutive no-answers → next turn escalates via deterministicEscalation.
   if (patch.bot_failures >= MAX_BOT_FAILURES) {
     await escalateConversation(env, { ...convo, ...patch }, 'bot_failed_twice');
-    await sendBotMessage(env, customer.wa_phone, convo.id,
-      "I don't want to keep you going in circles — I'm passing you to our team, they'll reply here shortly.");
+    await sendBotMessage(env, customer.wa_phone, convo.id, await handoverText(env,
+      "I don't want to keep you going in circles — I'm passing you to our team, they'll reply here shortly."));
   }
 }
 
@@ -209,25 +253,38 @@ async function sendBotMessage(env, to, conversationId, body, aiResult = null) {
   });
 }
 
-async function escalateConversation(env, convo, reason, category = null) {
+async function escalateConversation(env, convo, reason, category = null, opts = {}) {
   const patch = {
     status: 'queued', escalated_at: new Date().toISOString(), escalation_reason: reason,
     ...(category ? { category } : {}),
   };
   // Handover summary for the agent — best effort, never blocks the escalation.
-  try {
-    const history = await sbRows(env,
-      `cs_messages?conversation_id=eq.${convo.id}&select=direction,sender_type,body&order=created_at.asc`);
-    if (history.length) {
-      const s = await summarizeConversation(env, historyToTurns(history));
-      patch.summary = s.data.summary;
-      if (!patch.category) patch.category = s.data.category;
-    }
-  } catch (e) { logErr('summarize', e); }
+  // opts.noAI skips it (the daily-cap handover must cost nothing).
+  if (!opts.noAI) {
+    try {
+      const history = await sbRows(env,
+        `cs_messages?conversation_id=eq.${convo.id}&select=direction,sender_type,body&order=created_at.asc`);
+      if (history.length) {
+        const s = await summarizeConversation(env, historyToTurns(history));
+        patch.summary = s.data.summary;
+        if (!patch.category) patch.category = s.data.category;
+        await recordAiUsage(env, 'summary', s, { conversationId: convo.id });
+      }
+    } catch (e) { logErr('summarize', e); }
+  }
   await sb(env, `cs_conversations?id=eq.${convo.id}`, { method: 'PATCH', body: patch });
   await sbInsert(env, 'cs_events', {
     conversation_id: convo.id, type: 'escalated', actor: 'bot', data: { reason },
   });
+  // Make it loud: email the CS team (env-gated, best-effort — see notify.js).
+  try {
+    const cust = (await sbRows(env,
+      `cs_customers?id=eq.${convo.customer_id}&select=wa_phone,name&limit=1`))[0] || {};
+    await sendEscalationAlert(env, {
+      customerName: cust.name || null, customerPhone: cust.wa_phone || '?',
+      reason, summary: patch.summary || null, conversationId: convo.id,
+    });
+  } catch (e) { logErr('escalation-alert', e); }
 }
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
@@ -287,18 +344,26 @@ route('POST', '/agent/conversations/:id/claim', 'agent', async (req, env, ctx, p
   return json({ ok: true });
 });
 
-route('POST', '/agent/conversations/:id/recommend', 'agent', async (req, env, ctx, params) => {
+route('POST', '/agent/conversations/:id/recommend', 'agent', async (req, env, ctx, params, session) => {
+  const { capped, cap } = await spendCapReached(env);
+  if (capped) return json({ error: `Daily AI spend cap ($${cap}) reached — suggestions are paused. A supervisor can raise it in Settings.` }, 429);
   const history = await sbRows(env,
     `cs_messages?conversation_id=eq.${params.id}&select=direction,sender_type,body&order=created_at.asc`);
   const turns = historyToTurns(history);
   if (!turns.length) return json({ error: 'no customer messages yet' }, 400);
   const result = await recommendReply(env, turns);
+  await recordAiUsage(env, 'recommend', result, { conversationId: params.id, agentId: session.userId });
   return json({ reply: result.data.reply, notes: result.data.notes, model: result.model });
 });
 
-route('POST', '/agent/polish', 'agent', async (req, env, ctx, params) => {
+route('POST', '/agent/polish', 'agent', async (req, env, ctx, params, session) => {
   const { draft, conversationId } = await req.json().catch(() => ({}));
   if (!draft || !draft.trim()) return json({ error: 'draft required' }, 400);
+  const { capped, cap } = await spendCapReached(env);
+  if (capped) return json({
+    error: `Daily AI spend cap ($${cap}) reached — polish is paused, but you can still send your draft as-is.`,
+    capReached: true,
+  }, 429);
   let lastCustomer = null;
   if (conversationId) {
     const rows = await sbRows(env,
@@ -306,6 +371,7 @@ route('POST', '/agent/polish', 'agent', async (req, env, ctx, params) => {
     lastCustomer = rows[0]?.body || null;
   }
   const result = await polishReply(env, draft, lastCustomer);
+  await recordAiUsage(env, 'polish', result, { conversationId: conversationId || null, agentId: session.userId });
   return json({ ...result.data, model: result.model });
 });
 
@@ -445,6 +511,84 @@ route('PUT', '/admin/settings', 'supervisor', async (req, env) => {
   if (!key) return json({ error: 'key required' }, 400);
   const res = await sb(env, `cs_settings?key=eq.${encodeURIComponent(key)}`, { method: 'PATCH', body: { value } });
   return res.ok ? json({ ok: true }) : json({ error: await res.text() }, 500);
+});
+
+// ── Costs ─────────────────────────────────────────────────────────────────────
+// One breakdown used by both the supervisor console and the /mc pulls: bot
+// turns from cs_messages, console AI (polish/recommend/summary) from cs_ai_usage.
+async function spendBreakdown(env, sinceIso, untilIso = null) {
+  const range = `created_at=gte.${sinceIso}${untilIso ? `&created_at=lt.${untilIso}` : ''}`;
+  const [bot, console_] = await Promise.all([
+    sbFetchAll(env, `cs_messages?${range}&cost_usd=gt.0&select=cost_usd,tokens_in,tokens_out,ai_model`),
+    sbFetchAll(env, `cs_ai_usage?${range}&select=cost_usd,tokens_in,tokens_out,model,path`).catch(() => []),
+  ]);
+  const byPath = { bot: { calls: 0, cost_usd: 0 }, polish: { calls: 0, cost_usd: 0 }, recommend: { calls: 0, cost_usd: 0 }, summary: { calls: 0, cost_usd: 0 } };
+  for (const r of bot) { byPath.bot.calls++; byPath.bot.cost_usd += Number(r.cost_usd) || 0; }
+  for (const r of console_) {
+    const p = byPath[r.path] || (byPath[r.path] = { calls: 0, cost_usd: 0 });
+    p.calls++; p.cost_usd += Number(r.cost_usd) || 0;
+  }
+  let total = 0;
+  for (const k of Object.keys(byPath)) { byPath[k].cost_usd = Math.round(byPath[k].cost_usd * 10000) / 10000; total += byPath[k].cost_usd; }
+  return { total_usd: Math.round(total * 10000) / 10000, by_path: byPath };
+}
+
+route('GET', '/admin/costs', 'supervisor', async (req, env) => {
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const monthStart = today.slice(0, 8) + '01';
+  const [todayB, monthB, cap] = await Promise.all([
+    spendBreakdown(env, `${today}T00:00:00Z`),
+    spendBreakdown(env, `${monthStart}T00:00:00Z`),
+    getSetting(env, 'daily_spend_cap_usd', 25),
+  ]);
+  return json({ today: todayB, month: monthB, daily_cap_usd: Number(cap) || 0 });
+});
+
+// ── /mc — read-only pulls for Mission Control + Jack ─────────────────────────
+// Gated on a shared secret, NOT a console session: the callers are sibling
+// workers, and this key can't read conversations — only aggregates. With
+// CS_METRICS_KEY unset the endpoints don't exist (404), so nothing changes
+// until the secret is deliberately created on both sides.
+function mcAuthorized(req, env) {
+  return !!env.CS_METRICS_KEY && req.headers.get('X-CS-Metrics-Key') === env.CS_METRICS_KEY;
+}
+
+route('GET', '/mc/costs', null, async (req, env) => {
+  if (!env.CS_METRICS_KEY) return json({ error: 'not found' }, 404);
+  if (!mcAuthorized(req, env)) return json({ error: 'unauthorised' }, 401);
+  const m = /^(\d{4})-(\d{2})$/.exec(new URL(req.url).searchParams.get('month') || '');
+  const now = new Date();
+  const y = m ? Number(m[1]) : now.getUTCFullYear();
+  const mm = m ? Number(m[2]) : now.getUTCMonth() + 1;
+  const start = new Date(Date.UTC(y, mm - 1, 1)).toISOString();
+  const end = new Date(Date.UTC(y, mm, 1)).toISOString();
+  const breakdown = await spendBreakdown(env, start, end);
+  return json({ ok: true, month: `${y}-${String(mm).padStart(2, '0')}`, amount_usd: breakdown.total_usd, by_path: breakdown.by_path });
+});
+
+route('GET', '/mc/status', null, async (req, env) => {
+  if (!env.CS_METRICS_KEY) return json({ error: 'not found' }, 404);
+  if (!mcAuthorized(req, env)) return json({ error: 'unauthorised' }, 401);
+  const today = new Date().toISOString().slice(0, 10);
+  const [queued, open, events, todaySpend] = await Promise.all([
+    sbRows(env, 'cs_conversations?status=eq.queued&select=id,escalated_at,escalation_reason&order=escalated_at.asc&limit=200'),
+    sbRows(env, 'cs_conversations?status=neq.closed&select=id&limit=1000'),
+    sbRows(env, `cs_events?type=eq.escalated&created_at=gte.${today}T00:00:00Z&select=data&limit=1000`).catch(() => []),
+    todaySpendUsd(env),
+  ]);
+  const reasons = {};
+  for (const e of events) { const r = e.data?.reason || 'unknown'; reasons[r] = (reasons[r] || 0) + 1; }
+  const oldest = queued[0]?.escalated_at || null;
+  return json({
+    ok: true,
+    queue_depth: queued.length,
+    oldest_waiting_minutes: oldest ? Math.round((Date.now() - Date.parse(oldest)) / 60000) : null,
+    open_conversations: open.length,
+    escalations_today: events.length,
+    escalations_today_by_reason: reasons,
+    ai_spend_today_usd: Math.round(todaySpend * 10000) / 10000,
+  });
 });
 
 // ── Reports & export ──────────────────────────────────────────────────────────

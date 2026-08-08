@@ -102,6 +102,28 @@ Agent console (console.html, Netlify) ──► Worker (elcapp-cs) ──► Sup
    FAQs. Until the policy doc is saved, the bot refuses policy questions and
    escalates (by design).
 
+## Ecosystem wiring (Aug 2026)
+
+Run `migrations/003-ai-usage-ledger-and-hours.sql` after 001/002. Optional
+secrets, each a quiet no-op until set:
+
+- `RESEND_KEY` + `CS_ALERT_TO` (comma list) [+ `CS_ALERT_FROM`] — every
+  escalation emails the CS team (the queue was previously silent unless a
+  console tab was open). The console also fires a browser notification, beep
+  and title badge on new queued conversations.
+- `CS_METRICS_KEY` — enables two read-only aggregate endpoints for sibling
+  workers (header `X-CS-Metrics-Key`): `GET /mc/costs?month=YYYY-MM` (Mission
+  Control's per-app cost line) and `GET /mc/status` (queue depth, escalations
+  by reason, spend today — Jack's `cs_status` tool). Set the same value in
+  Mission Control / Shift.
+
+The AI ledger now covers every path: bot turns on `cs_messages`, and polish /
+recommend / handover summaries on `cs_ai_usage`. The daily spend cap guards
+all of them (polish falls back to sending the raw draft). Supervisors get a
+**Settings** tab (models, cap, business hours, after-hours reply) and an **AI
+spend** card in Reports; outside business hours the bot's handover message
+becomes the editable after-hours reply.
+
 ## Tests
 
 ```
